@@ -1,0 +1,3 @@
+# 若之後把 Wi-Fi 帳密抽到獨立檔案，請不要上傳
+secrets.h
+build/
