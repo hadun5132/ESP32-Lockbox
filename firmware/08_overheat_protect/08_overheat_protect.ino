@@ -1,6 +1,6 @@
 // 08 雙鎖網頁控制 + 登入驗證 + 過熱保護
 // 過熱保護（三層）：
-//   1. 每次開鎖後冷卻 15 秒
+//   1. 每次開鎖後冷卻 10 秒
 //   2. 每把鎖 5 分鐘內最多開 5 次
 //   3. 看門狗：繼電器不管什麼原因通電超過 5 秒，強制斷電
 // 打開網頁時要先輸入帳號密碼（HTTP Basic 驗證），通過後才能看狀態、開鎖
@@ -17,7 +17,7 @@ const int RELAY_ON  = HIGH;
 const int RELAY_OFF = LOW;
 
 const unsigned long UNLOCK_MS   = 3000;  // 開鎖通電 3 秒
-const unsigned long COOLDOWN_MS = 15000;  // 同一把鎖兩次開鎖至少間隔 15 秒
+const unsigned long COOLDOWN_MS = 10000;  // 同一把鎖兩次開鎖至少間隔 10 秒
 const unsigned long MAX_ON_MS   = 5000;   // 看門狗：通電超過 5 秒一定強制斷電
 const int           MAX_UNLOCKS_IN_WINDOW = 5;        // 視窗內最多開鎖次數
 const unsigned long WINDOW_MS   = 5UL * 60UL * 1000UL; // 視窗長度：5 分鐘
