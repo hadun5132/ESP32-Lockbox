@@ -1,0 +1,211 @@
+// 07 雙鎖網頁控制 + 登入驗證
+// 打開網頁時要先輸入帳號密碼（HTTP Basic 驗證），通過後才能看狀態、開鎖
+// Wi-Fi 與網頁帳密放在 secrets.h（不會上傳到 GitHub），範本見 secrets.example.h
+// 鎖 1：D26 → 繼電器 IN1（COM1 / NO1）
+// 鎖 2：D27 → 繼電器 IN2（COM2 / NO2）
+// 繼電器為高電平觸發：HIGH = 開鎖
+
+#include <WiFi.h>
+#include <WebServer.h>
+#include "secrets.h"   // 定義 WIFI_SSID、WIFI_PASSWORD、WEB_USER、WEB_PASSWORD
+
+const int RELAY_ON  = HIGH;
+const int RELAY_OFF = LOW;
+
+const unsigned long UNLOCK_MS   = 3000;  // 開鎖通電 3 秒
+const unsigned long COOLDOWN_MS = 5000;  // 同一把鎖兩次開鎖至少間隔 5 秒
+
+const int LOCK_COUNT = 2;
+
+struct Lock {
+  int pin;
+  bool unlocked;
+  bool hasUnlocked;
+  unsigned long unlockStart;
+  unsigned long lastUnlockEnd;
+};
+
+Lock locks[LOCK_COUNT] = {
+  {26, false, false, 0, 0},   // 鎖 1
+  {27, false, false, 0, 0},   // 鎖 2
+};
+
+WebServer server(80);
+
+const char PAGE[] PROGMEM = R"rawliteral(
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>密碼箱控制</title>
+<style>
+  body{font-family:sans-serif;text-align:center;padding:20px;background:#f4f4f4;margin:0}
+  h1{font-size:24px}
+  .card{background:#fff;border-radius:16px;padding:20px;margin:16px auto;max-width:360px;box-shadow:0 2px 6px rgba(0,0,0,.1)}
+  .name{font-size:20px;font-weight:bold}
+  .status{font-size:26px;margin:16px 0;font-weight:bold}
+  .locked{color:#c0392b}
+  .unlocked{color:#27ae60}
+  button{font-size:22px;padding:14px 36px;border:none;border-radius:12px;background:#2c7be5;color:#fff}
+  button:disabled{background:#999}
+  .msg{margin-top:12px;color:#555;min-height:1.4em}
+  #net{color:#c0392b;min-height:1.4em}
+</style>
+</head>
+<body>
+<h1>ESP32 密碼箱</h1>
+<div id="net"></div>
+<div class="card">
+  <div class="name">鎖 1</div>
+  <div class="status" id="s1">讀取中...</div>
+  <button id="b1" onclick="unlock(1)">開鎖 3 秒</button>
+  <div class="msg" id="m1"></div>
+</div>
+<div class="card">
+  <div class="name">鎖 2</div>
+  <div class="status" id="s2">讀取中...</div>
+  <button id="b2" onclick="unlock(2)">開鎖 3 秒</button>
+  <div class="msg" id="m2"></div>
+</div>
+<script>
+function show(i, s){
+  const st = document.getElementById('s'+i);
+  if (s.unlocked) { st.textContent = '🔓 開鎖中'; st.className = 'status unlocked'; }
+  else            { st.textContent = '🔒 已上鎖'; st.className = 'status locked'; }
+  document.getElementById('b'+i).disabled = s.unlocked || s.cooldown > 0;
+  const m = document.getElementById('m'+i);
+  if (s.cooldown > 0) m.textContent = '冷卻中，' + Math.ceil(s.cooldown/1000) + ' 秒後可再開鎖';
+  else if (!s.unlocked) m.textContent = '';
+}
+async function refresh(){
+  try{
+    const r = await fetch('/status');
+    const d = await r.json();
+    document.getElementById('net').textContent = '';
+    show(1, d.locks[0]);
+    show(2, d.locks[1]);
+  } catch(e) {
+    document.getElementById('net').textContent = '⚠️ 連線中斷';
+  }
+}
+async function unlock(i){
+  document.getElementById('b'+i).disabled = true;
+  const r = await fetch('/unlock?id='+i, {method:'POST'});
+  document.getElementById('m'+i).textContent = await r.text();
+  refresh();
+}
+setInterval(refresh, 1000);
+refresh();
+</script>
+</body>
+</html>
+)rawliteral";
+
+unsigned long cooldownLeft(const Lock& l) {
+  if (!l.hasUnlocked) return 0;
+  unsigned long passed = millis() - l.lastUnlockEnd;
+  return passed < COOLDOWN_MS ? COOLDOWN_MS - passed : 0;
+}
+
+// 檢查登入；沒登入就讓瀏覽器跳出帳密視窗，回傳 false
+bool checkAuth() {
+  if (server.authenticate(WEB_USER, WEB_PASSWORD)) return true;
+  server.requestAuthentication(BASIC_AUTH, "Lockbox", "需要登入");
+  return false;
+}
+
+void handleRoot() {
+  if (!checkAuth()) return;
+  server.send_P(200, "text/html; charset=utf-8", PAGE);
+}
+
+void handleStatus() {
+  if (!checkAuth()) return;
+  String json = "{\"locks\":[";
+  for (int i = 0; i < LOCK_COUNT; i++) {
+    if (i > 0) json += ",";
+    json += "{\"unlocked\":";
+    json += locks[i].unlocked ? "true" : "false";
+    json += ",\"cooldown\":";
+    json += String(cooldownLeft(locks[i]));
+    json += "}";
+  }
+  json += "]}";
+  server.send(200, "application/json", json);
+}
+
+void handleUnlock() {
+  if (!checkAuth()) return;
+  int id = server.arg("id").toInt();          // 1 或 2
+  if (id < 1 || id > LOCK_COUNT) {
+    server.send(400, "text/plain; charset=utf-8", "鎖的編號錯誤");
+    return;
+  }
+  Lock& l = locks[id - 1];
+  if (l.unlocked) {
+    server.send(409, "text/plain; charset=utf-8", "已經在開鎖中");
+    return;
+  }
+  if (cooldownLeft(l) > 0) {
+    server.send(429, "text/plain; charset=utf-8", "冷卻中，請稍等");
+    return;
+  }
+  digitalWrite(l.pin, RELAY_ON);
+  l.unlocked = true;
+  l.unlockStart = millis();
+  Serial.printf(">>> Lock %d UNLOCK (from web)\n", id);
+  server.send(200, "text/plain; charset=utf-8", "已開鎖，3 秒後自動上鎖");
+}
+
+void setup() {
+  // 開機先確保兩把都上鎖：先寫 LOW 再設成輸出
+  for (int i = 0; i < LOCK_COUNT; i++) {
+    digitalWrite(locks[i].pin, RELAY_OFF);
+    pinMode(locks[i].pin, OUTPUT);
+    digitalWrite(locks[i].pin, RELAY_OFF);
+  }
+
+  Serial.begin(115200);
+  delay(500);
+  Serial.println();
+  Serial.println("=== Dual Web Lock + Login Start ===");
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  Serial.print("Connecting");
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println();
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.print("Open this in your browser: http://");
+    Serial.println(WiFi.localIP());
+  } else {
+    Serial.println("WiFi FAILED");
+  }
+
+  server.on("/", HTTP_GET, handleRoot);
+  server.on("/status", HTTP_GET, handleStatus);
+  server.on("/unlock", HTTP_POST, handleUnlock);
+  server.begin();
+}
+
+void loop() {
+  server.handleClient();
+
+  // 每把鎖各自計時，時間到自動上鎖
+  for (int i = 0; i < LOCK_COUNT; i++) {
+    Lock& l = locks[i];
+    if (l.unlocked && millis() - l.unlockStart >= UNLOCK_MS) {
+      digitalWrite(l.pin, RELAY_OFF);
+      l.unlocked = false;
+      l.hasUnlocked = true;
+      l.lastUnlockEnd = millis();
+      Serial.printf("<<< Lock %d LOCKED (auto)\n", i + 1);
+    }
+  }
+}
