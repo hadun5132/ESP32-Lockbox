@@ -132,7 +132,8 @@ LM2596HV 輸出（調到 5V）
 | `firmware/09_status_info` | 顯示開機時間、Wi-Fi 訊號、IP、開鎖次數 |
 | `firmware/10_event_log` | 操作紀錄（記憶體 30 筆）、網路對時 |
 | `firmware/11_flash_log` | 操作紀錄存快閃記憶體，斷電保留、可下載 CSV |
-| `firmware/12_readable_csv` | **目前最新版**：CSV 時間與事件改成好讀的中文格式 |
+| `firmware/12_readable_csv` | **目前最新版鎖控程式**：CSV 時間與事件改成好讀的中文格式 |
+| `firmware/13_cloud_ping` | 連線測試：ESP32 能否用 HTTPS 連到外送網站（不開鎖） |
 
 開發環境：Arduino IDE、開發板選 **ESP32 Dev Module**、序列埠 115200。
 上傳卡在 `Connecting...` 時：按住 BOOT，按一下 EN，看到寫入百分比再放開 BOOT。
